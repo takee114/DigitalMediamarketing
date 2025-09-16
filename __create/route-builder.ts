@@ -69,14 +69,17 @@ function getHonoPath(routeFile: string): { name: string; pattern: string }[] {
 async function registerRoutes() {
   // We'll build a list of route entries. Each entry is either a disk file path
   // (type: 'file', path) or a bundled module from import.meta.glob (type: 'module', key, mod).
-  let routeEntries: Array<{ type: 'file'; path: string } | { type: 'module'; key: string; mod: any }> = [];
+  let routeEntries: Array<{ type: 'file'; path: string } | { type: 'module'; key: string; loader?: () => Promise<any>; mod?: any }> = [];
   try {
     const files = (await findRouteFiles(__dirname)).slice().sort((a, b) => b.length - a.length);
     routeEntries = files.map((p) => ({ type: 'file' as const, path: p }));
   } catch (error: any) {
     console.error('Error finding route files on disk, falling back to glob:', error?.message || error);
-    const modules = import.meta.glob('../src/app/api/**/route.js', { eager: true }) as Record<string, any>;
-    routeEntries = Object.keys(modules).map((k) => ({ type: 'module' as const, key: k, mod: modules[k] }));
+    // Use non-eager glob to avoid eagerly evaluating modules that may
+    // import source-only files during the build. We'll load each module
+    // lazily and catch/skip any failures.
+    const modules = import.meta.glob('../src/app/api/**/route.js') as Record<string, () => Promise<any>>;
+    routeEntries = Object.keys(modules).map((k) => ({ type: 'module' as const, key: k, loader: modules[k] }));
   }
 
   // Clear existing routes
@@ -88,9 +91,14 @@ async function registerRoutes() {
       let route: any;
 
       if (entry.type === 'module') {
-        // Use the already-bundled module (no runtime import)
-        route = entry.mod;
         routeFile = entry.key; // e.g. '../src/app/api/auth/expo-web-success/route.js'
+        try {
+          // loader returns the module namespace
+          route = await (entry as any).loader();
+        } catch (err) {
+          console.error(`Error loading bundled module ${routeFile}:`, err);
+          continue; // skip this module
+        }
       } else {
         routeFile = entry.path;
         const importSpec = `${pathToFileURL(routeFile).href}?update=${Date.now()}`;
