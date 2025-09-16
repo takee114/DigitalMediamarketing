@@ -67,16 +67,26 @@ function getHonoPath(routeFile: string): { name: string; pattern: string }[] {
 
 // Import and register all routes
 async function registerRoutes() {
-  const routeFiles = (
-    await findRouteFiles(__dirname).catch((error) => {
-      console.error('Error finding route files:', error);
-      return [];
-    })
-  )
-    .slice()
-    .sort((a, b) => {
-      return b.length - a.length;
+  let routeFiles: string[] = [];
+  // Try filesystem discovery first. If the built server doesn't have a src/app/api
+  // directory (common during SSR builds), fall back to Vite's import.meta.glob.
+  try {
+    routeFiles = (
+      await findRouteFiles(__dirname)
+    )
+      .slice()
+      .sort((a, b) => b.length - a.length);
+  } catch (error: any) {
+    console.error('Error finding route files on disk, falling back to glob:', error?.message || error);
+    // Use import.meta.glob to load route modules that were bundled by Vite; eager to get the modules
+    const modules = import.meta.glob('../src/app/api/**/route.js', { eager: true });
+    // modules keys are relative import paths like '../src/app/api/foo/route.js'
+    routeFiles = Object.keys(modules).map((k) => {
+      // Convert the import key into an absolute-ish path for downstream logic
+      // Use join on process.cwd to create a path that getHonoPath can interpret
+      return join(process.cwd(), k.replace(/^\.\//, '').replace(/^\.\./, '').replace(/^[\\/]+/, ''));
     });
+  }
 
   // Clear existing routes
   api.routes = [];
