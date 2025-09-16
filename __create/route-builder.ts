@@ -67,46 +67,64 @@ function getHonoPath(routeFile: string): { name: string; pattern: string }[] {
 
 // Import and register all routes
 async function registerRoutes() {
-  let routeFiles: string[] = [];
-  // Try filesystem discovery first. If the built server doesn't have a src/app/api
-  // directory (common during SSR builds), fall back to Vite's import.meta.glob.
+  // We'll build a list of route entries. Each entry is either a disk file path
+  // (type: 'file', path) or a bundled module from import.meta.glob (type: 'module', key, mod).
+  let routeEntries: Array<{ type: 'file'; path: string } | { type: 'module'; key: string; mod: any }> = [];
   try {
-    routeFiles = (
-      await findRouteFiles(__dirname)
-    )
-      .slice()
-      .sort((a, b) => b.length - a.length);
+    const files = (await findRouteFiles(__dirname)).slice().sort((a, b) => b.length - a.length);
+    routeEntries = files.map((p) => ({ type: 'file' as const, path: p }));
   } catch (error: any) {
     console.error('Error finding route files on disk, falling back to glob:', error?.message || error);
-    // Use import.meta.glob to load route modules that were bundled by Vite; eager to get the modules
-    const modules = import.meta.glob('../src/app/api/**/route.js', { eager: true });
-    // modules keys are relative import paths like '../src/app/api/foo/route.js'
-    routeFiles = Object.keys(modules).map((k) => {
-      // Convert the import key into an absolute-ish path for downstream logic
-      // Use join on process.cwd to create a path that getHonoPath can interpret
-      return join(process.cwd(), k.replace(/^\.\//, '').replace(/^\.\./, '').replace(/^[\\/]+/, ''));
-    });
+    const modules = import.meta.glob('../src/app/api/**/route.js', { eager: true }) as Record<string, any>;
+    routeEntries = Object.keys(modules).map((k) => ({ type: 'module' as const, key: k, mod: modules[k] }));
   }
 
   // Clear existing routes
   api.routes = [];
 
-  for (const routeFile of routeFiles) {
+  for (const entry of routeEntries) {
+    let routeFile: string | undefined;
     try {
-  // Convert absolute file path to file:// URL so Vite can resolve it on all OSes
-  const importSpec = `${pathToFileURL(routeFile).href}?update=${Date.now()}`;
-  const route = await import(/* @vite-ignore */ importSpec);
+      let route: any;
+
+      if (entry.type === 'module') {
+        // Use the already-bundled module (no runtime import)
+        route = entry.mod;
+        routeFile = entry.key; // e.g. '../src/app/api/auth/expo-web-success/route.js'
+      } else {
+        routeFile = entry.path;
+        const importSpec = `${pathToFileURL(routeFile).href}?update=${Date.now()}`;
+        route = await import(/* @vite-ignore */ importSpec);
+      }
 
       const methods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'];
       for (const method of methods) {
         try {
           if (route[method]) {
-            const parts = getHonoPath(routeFile);
+            let parts;
+            if (entry.type === 'module') {
+              // derive parts from the glob key
+              const rel = (routeFile as string).replace('../src/app/api', '');
+              const segs = rel.split(/[/\\]/).filter(Boolean);
+              parts = segs.slice(0, -1).map((segment) => {
+                const match = segment.match(/^\[(\.{3})?([^\]]+)\]$/);
+                if (match) {
+                  const dots = match[1];
+                  const param = match[2];
+                  return dots === '...'
+                    ? { name: param, pattern: `:${param}{.+}` }
+                    : { name: param, pattern: `:${param}` };
+                }
+                return { name: segment, pattern: segment };
+              });
+            } else {
+              parts = getHonoPath(routeFile as string);
+            }
             const honoPath = `/${parts.map(({ pattern }) => pattern).join('/')}`;
             const handler: Handler = async (c) => {
               const params = c.req.param();
-              if (import.meta.env.DEV) {
-                const updatedImportSpec = `${pathToFileURL(routeFile).href}?update=${Date.now()}`;
+              if (import.meta.env.DEV && entry.type === 'file') {
+                const updatedImportSpec = `${pathToFileURL(routeFile as string).href}?update=${Date.now()}`;
                 const updatedRoute = await import(/* @vite-ignore */ updatedImportSpec);
                 return await updatedRoute[method](c.req.raw, { params });
               }
