@@ -134,20 +134,22 @@ async function registerRoutes() {
   }
 }
 
-// Initial route registration
-await registerRoutes();
+// Expose an initialization function to register routes (avoids top-level await)
+export async function initRoutes() {
+  await registerRoutes();
 
-// Hot reload routes in development
-if (import.meta.env.DEV) {
-  import.meta.glob('../src/app/api/**/route.js', {
-    eager: true,
-  });
-  if (import.meta.hot) {
-    import.meta.hot.accept((newSelf) => {
-      registerRoutes().catch((err) => {
-        console.error('Error reloading routes:', err);
-      });
+  // Hot reload routes in development
+  if (import.meta.env.DEV) {
+    import.meta.glob('../src/app/api/**/route.js', {
+      eager: true,
     });
+    if (import.meta.hot) {
+      import.meta.hot.accept((newSelf) => {
+        registerRoutes().catch((err) => {
+          console.error('Error reloading routes:', err);
+        });
+      });
+    }
   }
 }
 
